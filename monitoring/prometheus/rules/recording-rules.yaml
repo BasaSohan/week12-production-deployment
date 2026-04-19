@@ -1,0 +1,77 @@
+groups:
+  # Pre-compute expensive queries so dashboards load fast
+  - name: ecommerce_recording_rules
+    interval: 30s
+    rules:
+      # Request rate per service (5m window)
+      - record: job:http_requests:rate5m
+        expr: |
+          sum by (service, namespace) (
+            rate(http_server_requests_seconds_count[5m])
+          )
+
+      # Error rate per service (5m window)
+      - record: job:http_errors:rate5m
+        expr: |
+          sum by (service, namespace) (
+            rate(http_server_requests_seconds_count{status=~"5.."}[5m])
+          )
+
+      # Error ratio (5m window)
+      - record: job:http_error_ratio:rate5m
+        expr: |
+          job:http_errors:rate5m / job:http_requests:rate5m
+
+      # p50 latency per service
+      - record: job:http_request_duration_p50:rate5m
+        expr: |
+          histogram_quantile(0.50,
+            sum by (service, namespace, le) (
+              rate(http_server_requests_seconds_bucket[5m])
+            )
+          )
+
+      # p95 latency per service
+      - record: job:http_request_duration_p95:rate5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (service, namespace, le) (
+              rate(http_server_requests_seconds_bucket[5m])
+            )
+          )
+
+      # p99 latency per service
+      - record: job:http_request_duration_p99:rate5m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (service, namespace, le) (
+              rate(http_server_requests_seconds_bucket[5m])
+            )
+          )
+
+      # JVM heap usage ratio
+      - record: job:jvm_heap_ratio:current
+        expr: |
+          sum by (service) (jvm_memory_used_bytes{area="heap"})
+          / sum by (service) (jvm_memory_max_bytes{area="heap"})
+
+      # DB connection pool saturation
+      - record: job:hikari_pool_saturation:current
+        expr: |
+          hikaricp_connections_active
+          / hikaricp_connections_max
+
+      # Cluster CPU utilisation
+      - record: instance:node_cpu_utilisation:rate5m
+        expr: |
+          1 - avg by(instance) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )
+
+      # Cluster memory utilisation
+      - record: instance:node_memory_utilisation:current
+        expr: |
+          1 - (
+            node_memory_MemAvailable_bytes
+            / node_memory_MemTotal_bytes
+          )

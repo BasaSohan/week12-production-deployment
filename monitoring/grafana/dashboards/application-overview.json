@@ -1,0 +1,111 @@
+{
+  "title": "Ecommerce Platform Overview",
+  "uid": "ecommerce-overview",
+  "tags": ["ecommerce", "production"],
+  "timezone": "UTC",
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Request Rate (req/s)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+      "targets": [{
+        "expr": "sum(rate(http_server_requests_seconds_count{namespace='production'}[5m]))",
+        "legendFormat": "req/s"
+      }],
+      "fieldConfig": {"defaults": {"unit": "reqps", "thresholds": {"steps": [
+        {"color": "green", "value": null},
+        {"color": "yellow", "value": 500},
+        {"color": "red", "value": 1000}
+      ]}}}
+    },
+    {
+      "id": 2,
+      "title": "Error Rate",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+      "targets": [{
+        "expr": "sum(rate(http_server_requests_seconds_count{status=~'5..',namespace='production'}[5m])) / sum(rate(http_server_requests_seconds_count{namespace='production'}[5m])) * 100",
+        "legendFormat": "error %"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percent", "thresholds": {"steps": [
+        {"color": "green", "value": null},
+        {"color": "yellow", "value": 1},
+        {"color": "red", "value": 5}
+      ]}}}
+    },
+    {
+      "id": 3,
+      "title": "p95 Latency",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+      "targets": [{
+        "expr": "histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket{namespace='production'}[5m])) by (le))",
+        "legendFormat": "p95"
+      }],
+      "fieldConfig": {"defaults": {"unit": "s", "thresholds": {"steps": [
+        {"color": "green", "value": null},
+        {"color": "yellow", "value": 0.5},
+        {"color": "red", "value": 1}
+      ]}}}
+    },
+    {
+      "id": 4,
+      "title": "Active Pods",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+      "targets": [{
+        "expr": "count(kube_pod_status_ready{namespace='production', condition='true'})",
+        "legendFormat": "pods"
+      }],
+      "fieldConfig": {"defaults": {"unit": "short"}}
+    },
+    {
+      "id": 5,
+      "title": "Request Rate by Service",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+      "targets": [{
+        "expr": "sum by (service) (rate(http_server_requests_seconds_count{namespace='production'}[5m]))",
+        "legendFormat": "{{service}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "reqps"}}
+    },
+    {
+      "id": 6,
+      "title": "Latency Heatmap (p50 / p95 / p99)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum(rate(http_server_requests_seconds_bucket{namespace='production'}[5m])) by (le))", "legendFormat": "p50"},
+        {"expr": "histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket{namespace='production'}[5m])) by (le))", "legendFormat": "p95"},
+        {"expr": "histogram_quantile(0.99, sum(rate(http_server_requests_seconds_bucket{namespace='production'}[5m])) by (le))", "legendFormat": "p99"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}}
+    },
+    {
+      "id": 7,
+      "title": "Pod CPU Usage",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+      "targets": [{
+        "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace='production'}[5m]))",
+        "legendFormat": "{{pod}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}}
+    },
+    {
+      "id": 8,
+      "title": "Pod Memory Usage",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+      "targets": [{
+        "expr": "sum by (pod) (container_memory_working_set_bytes{namespace='production'})",
+        "legendFormat": "{{pod}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "bytes"}}
+    }
+  ]
+}

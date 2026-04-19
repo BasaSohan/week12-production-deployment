@@ -1,0 +1,130 @@
+---
+# ClusterRole: read-only access for monitoring
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-scraper
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/metrics, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+  - nonResourceURLs: [/metrics, /metrics/cadvisor]
+    verbs: [get]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-scraper
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus-scraper
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+
+---
+# Role: application pods can only read their own secrets
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-secret-reader
+  namespace: production
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+    resourceNames:
+      - api-gateway-secrets
+      - product-service-secrets
+      - order-service-secrets
+      - payment-service-secrets
+      - user-service-secrets
+      - inventory-service-secrets
+      - notification-service-secrets
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+
+---
+# RoleBinding per service account
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: app-secret-reader
+  namespace: production
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: app-secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: api-gateway
+    namespace: production
+  - kind: ServiceAccount
+    name: product-service
+    namespace: production
+  - kind: ServiceAccount
+    name: order-service
+    namespace: production
+  - kind: ServiceAccount
+    name: payment-service
+    namespace: production
+  - kind: ServiceAccount
+    name: user-service
+    namespace: production
+  - kind: ServiceAccount
+    name: inventory-service
+    namespace: production
+  - kind: ServiceAccount
+    name: notification-service
+    namespace: production
+
+---
+# Deny all unauthenticated access at cluster level
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: deny-all
+rules: []
+
+---
+# CI/CD service account role (deploy-only)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: helm-deployer
+rules:
+  - apiGroups: ["", "apps", "autoscaling", "policy", "networking.k8s.io", "monitoring.coreos.com"]
+    resources:
+      - deployments
+      - services
+      - ingresses
+      - horizontalpodautoscalers
+      - poddisruptionbudgets
+      - servicemonitors
+      - configmaps
+      - serviceaccounts
+    verbs: [get, list, watch, create, update, patch, delete]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: github-actions-deployer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: helm-deployer
+subjects:
+  - kind: ServiceAccount
+    name: github-actions
+    namespace: production

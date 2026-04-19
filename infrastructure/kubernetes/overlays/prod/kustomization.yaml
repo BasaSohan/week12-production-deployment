@@ -1,0 +1,57 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+bases:
+  - ../../base
+
+namespace: production
+
+commonLabels:
+  environment: production
+
+commonAnnotations:
+  managed-by: kustomize
+  environment: production
+
+patches:
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "512Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: "1Gi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "250m"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/cpu
+        value: "500m"
+    target:
+      kind: Deployment
+      namespace: production
+
+configMapGenerator:
+  - name: production-config
+    literals:
+      - SPRING_PROFILES_ACTIVE=production
+      - LOG_LEVEL=INFO
+      - JAVA_OPTS=-XX:MaxRAMPercentage=75.0 -XX:+UseG1GC
+
+replicas:
+  - name: frontend
+    count: 3
+  - name: api-gateway
+    count: 2
+  - name: product-service
+    count: 3
+  - name: order-service
+    count: 3
+  - name: payment-service
+    count: 2
+  - name: user-service
+    count: 2
+  - name: inventory-service
+    count: 2
+  - name: notification-service
+    count: 2

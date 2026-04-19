@@ -1,0 +1,47 @@
+name: CD - Dev
+
+on:
+  push:
+    branches: [develop]
+
+jobs:
+  deploy-dev:
+    name: Deploy to Dev
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      AWS_REGION: us-east-1
+      EKS_CLUSTER: ecommerce-dev
+      NAMESPACE: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+
+      - name: Deploy all services to dev
+        run: |
+          IMAGE_TAG="${{ github.sha }}"
+          for SERVICE in frontend api-gateway product-service order-service payment-service user-service inventory-service notification-service; do
+            helm upgrade --install $SERVICE ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} --create-namespace \
+              --set image.tag=$IMAGE_TAG \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --set resources.requests.memory=256Mi \
+              --set resources.limits.memory=512Mi \
+              --set replicaCount=1 \
+              --wait --timeout 5m
+          done
+
+      - name: Dev smoke tests
+        run: |
+          sleep 30
+          BASE_URL="https://dev.api.ecommerce.com"
+          curl -sf "$BASE_URL/actuator/health" | jq '.status' | grep -q "UP"
+          echo "Dev deployment healthy"

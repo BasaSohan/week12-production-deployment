@@ -1,0 +1,67 @@
+name: CD - Staging
+
+on:
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    branches: [main]
+    types: [completed]
+
+jobs:
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    env:
+      AWS_REGION: us-east-1
+      EKS_CLUSTER: ecommerce-staging
+      NAMESPACE: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+
+      - run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+
+      - name: Deploy to staging
+        run: |
+          IMAGE_TAG="${{ github.event.workflow_run.head_sha }}"
+          for SERVICE in frontend api-gateway product-service order-service payment-service user-service inventory-service notification-service; do
+            helm upgrade --install $SERVICE ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} --create-namespace \
+              --set image.tag=$IMAGE_TAG \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --wait --timeout 8m
+          done
+
+      - name: Smoke tests
+        run: |
+          sleep 60
+          BASE_URL="https://staging.api.ecommerce.com"
+          curl -sf "$BASE_URL/actuator/health"
+          curl -sf "$BASE_URL/api/v1/products"
+
+      - name: k6 performance baseline
+        run: |
+          docker run --rm grafana/k6 run - <<'EOF'
+          import http from 'k6/http';
+          import { check, sleep } from 'k6';
+          export const options = { vus: 50, duration: '60s', thresholds: { http_req_duration: ['p(95)<500'], http_req_failed: ['rate<0.01'] } };
+          export default function() {
+            const res = http.get('https://staging.api.ecommerce.com/api/v1/products');
+            check(res, { 'status 200': (r) => r.status === 200 });
+            sleep(1);
+          }
+          EOF
+
+      - name: Notify staging success
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_CHANNEL_ID }}
+          slack-message: "Staging deployment successful for commit ${{ github.event.workflow_run.head_sha }}"
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

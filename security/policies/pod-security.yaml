@@ -1,0 +1,112 @@
+---
+# Pod Security Admission (built-in since K8s 1.25)
+# Applied via namespace labels in namespaces.yaml:
+#   pod-security.kubernetes.io/enforce: restricted
+#
+# What "restricted" enforces:
+#   - Must run as non-root (runAsNonRoot: true)
+#   - Must set runAsUser != 0
+#   - Must drop ALL capabilities
+#   - Must NOT allow privilege escalation
+#   - Must use seccompProfile RuntimeDefault or Localhost
+#   - Must NOT set hostNetwork, hostPID, hostIPC
+#   - Volumes: only configMap, emptyDir, projected, secret, serviceAccountToken, persistentVolumeClaim
+
+---
+# Seccomp profile for production pods (append to pod securityContext)
+# podSecurityContext:
+#   seccompProfile:
+#     type: RuntimeDefault
+
+---
+# OPA Gatekeeper constraint template: require resource limits
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8srequiredresources
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sRequiredResources
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8srequiredresources
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.memory
+          msg := sprintf("Container '%v' must have memory limits", [container.name])
+        }
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.resources.limits.cpu
+          msg := sprintf("Container '%v' must have CPU limits", [container.name])
+        }
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          not container.resources.requests.memory
+          msg := sprintf("Container '%v' must have memory requests", [container.name])
+        }
+
+---
+# Enforce resource limits constraint (production namespace)
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sRequiredResources
+metadata:
+  name: require-resource-limits-production
+spec:
+  match:
+    kinds:
+      - apiGroups: [apps]
+        kinds: [Deployment]
+    namespaces: [production]
+
+---
+# OPA: block latest tag in production
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sdisallowedtags
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sDisallowedTags
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            tags:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sdisallowedtags
+
+        violation[{"msg": msg}] {
+          container := input.review.object.spec.containers[_]
+          tag := [t | t := split(container.image, ":")[1]]
+          count(tag) > 0
+          tag[0] == input.parameters.tags[_]
+          msg := sprintf("Image tag '%v' is not allowed in production", [tag[0]])
+        }
+
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sDisallowedTags
+metadata:
+  name: block-latest-tag-production
+spec:
+  match:
+    kinds:
+      - apiGroups: [apps]
+        kinds: [Deployment]
+    namespaces: [production]
+  parameters:
+    tags: ["latest", "master", "main", "dev"]

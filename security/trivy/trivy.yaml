@@ -1,0 +1,41 @@
+# trivy/trivy.yaml
+# Trivy configuration for CI/CD security scanning
+
+cache:
+  dir: /tmp/trivy-cache
+
+db:
+  skip-update: false
+
+image:
+  removed-pkgs: true
+
+scan:
+  security-checks:
+    - vuln
+    - config
+    - secret
+    - license
+
+severity:
+  - CRITICAL
+  - HIGH
+  - MEDIUM
+
+exit-code: 1
+
+ignore-unfixed: false
+
+format: sarif
+
+# Ignore specific CVEs that are known false positives or accepted risks
+ignorefile: .trivyignore
+
+# License checks
+license:
+  forbidden:
+    - GPL-1.0
+    - GPL-2.0
+    - GPL-3.0
+    - AGPL-1.0
+    - AGPL-3.0

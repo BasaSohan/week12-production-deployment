@@ -1,0 +1,10 @@
+apiVersion: v2
+name: api-gateway
+description: API Gateway service for the ecommerce platform
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords: [api-gateway, ecommerce, spring-boot]
+maintainers:
+  - name: Platform Team
+    email: platform@ecommerce.com

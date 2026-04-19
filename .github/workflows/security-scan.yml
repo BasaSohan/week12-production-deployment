@@ -1,0 +1,120 @@
+name: Security Scanning
+
+on:
+  schedule:
+    - cron: "0 2 * * *"   # Daily at 02:00 UTC
+  workflow_dispatch:
+  push:
+    paths:
+      - "infrastructure/terraform/**"
+      - "infrastructure/kubernetes/**"
+      - "**/Dockerfile"
+      - "**/pom.xml"
+      - "**/package.json"
+
+jobs:
+  container-scan:
+    name: Container Image Scan - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [frontend, api-gateway, product-service, order-service, payment-service, user-service, inventory-service, notification-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy scan ${{ matrix.service }}
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref:  ghcr.io/${{ github.repository }}/${{ matrix.service }}:latest
+          format:     sarif
+          output:     trivy-${{ matrix.service }}.sarif
+          severity:   CRITICAL,HIGH,MEDIUM
+          exit-code:  "0"
+
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+          category:   trivy-${{ matrix.service }}
+
+  dependency-scan:
+    name: Dependency Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with: { java-version: "17", distribution: temurin, cache: maven }
+
+      - name: OWASP Dependency Check
+        uses: dependency-check/Dependency-Check_Action@main
+        with:
+          project: ecommerce-production
+          path:    .
+          format:  HTML,JSON,SARIF
+          args:    --failOnCVSS 7 --enableRetired --nvdApiKey ${{ secrets.NVD_API_KEY }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: dependency-check-report, path: reports/ }
+
+  secrets-scan:
+    name: Secrets Detection
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN:     ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  iac-scan:
+    name: Infrastructure Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkov - Terraform
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory:       infrastructure/terraform
+          framework:       terraform
+          output_format:   sarif
+          output_file_path: checkov-tf.sarif
+          soft_fail:       true
+
+      - name: Checkov - Kubernetes
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory:       infrastructure/kubernetes
+          framework:       kubernetes
+          output_format:   sarif
+          output_file_path: checkov-k8s.sarif
+          soft_fail:       true
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: checkov-tf.sarif
+          category:   checkov-terraform
+
+  pen-test:
+    name: OWASP ZAP API Scan
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ZAP API scan
+        uses: zaproxy/action-api-scan@v0.7.0
+        with:
+          target:  https://staging.api.ecommerce.com/v3/api-docs
+          rules_file_name: security/zap/rules.tsv
+          cmd_options: -a
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: zap-report, path: report_json.json }

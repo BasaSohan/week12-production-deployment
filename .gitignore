@@ -1,0 +1,65 @@
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfstate.lock.info
+*.tfplan
+.terraform.lock.hcl
+terraform.tfvars        # never commit real tfvars with secrets
+
+# Secrets — never commit these
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example
+vault-token
+kubeconfig
+**/secrets.yaml
+**/secret.yaml
+
+# Build artefacts
+target/
+build/
+dist/
+node_modules/
+*.jar
+*.war
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Docker
+.docker/
+
+# Reports (generated, not source)
+reports/
+trivy-*.sarif
+checkov-*.sarif
+dependency-check-report/
+
+# Helm
+*.tgz
+charts/*.tgz
+
+# Logs
+*.log
+logs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Backup files
+*.bak
+*.backup
+/tmp/

@@ -1,0 +1,90 @@
+---
+# Velero installation via Helm - run once after cluster setup
+# helm repo add vmware-tanzu https://vmware-tanzu.github.io/helm-charts
+# helm install velero vmware-tanzu/velero --namespace velero --create-namespace -f velero-values.yaml
+
+---
+# Daily scheduled backup of all namespaces
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: daily-full-backup
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"   # 03:00 UTC daily
+  template:
+    includedNamespaces:
+      - production
+      - monitoring
+      - ingress-nginx
+      - cert-manager
+      - vault
+    storageLocation: default
+    volumeSnapshotLocations:
+      - default
+    ttl: 720h0m0s           # 30-day retention
+    snapshotVolumes: true
+    defaultVolumesToFsBackup: false
+    labelSelector:
+      matchExpressions:
+        - key: velero.io/exclude-from-backup
+          operator: DoesNotExist
+
+---
+# Hourly backup of production namespace only (critical data)
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: hourly-production-backup
+  namespace: velero
+spec:
+  schedule: "0 * * * *"
+  template:
+    includedNamespaces:
+      - production
+    storageLocation: default
+    ttl: 48h0m0s            # 2-day retention for hourlies
+    snapshotVolumes: false
+    defaultVolumesToFsBackup: true
+
+---
+# Backup storage location pointing at S3
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata:
+  name: default
+  namespace: velero
+spec:
+  provider: aws
+  objectStorage:
+    bucket: ecommerce-production-backups
+    prefix: velero
+  config:
+    region: us-east-1
+    s3ForcePathStyle: "false"
+
+---
+# Volume snapshot location
+apiVersion: velero.io/v1
+kind: VolumeSnapshotLocation
+metadata:
+  name: default
+  namespace: velero
+spec:
+  provider: aws
+  config:
+    region: us-east-1
+
+---
+# Example: manual on-demand backup before a major deployment
+# kubectl create -f - <<EOF
+# apiVersion: velero.io/v1
+# kind: Backup
+# metadata:
+#   name: pre-deployment-$(date +%Y%m%d-%H%M)
+#   namespace: velero
+# spec:
+#   includedNamespaces: [production]
+#   storageLocation: default
+#   ttl: 168h0m0s
+# EOF

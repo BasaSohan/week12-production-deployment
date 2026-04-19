@@ -1,0 +1,10 @@
+# .trivyignore
+# CVEs accepted by the security team with documented justification.
+# Each entry must include: CVE ID, expiry date, and reason.
+# Review monthly and remove expired entries.
+
+# Format: CVE-YYYY-NNNNN
+
+# Example accepted risk (remove before production use):
+# CVE-2023-44487  # HTTP/2 Rapid Reset — mitigated by nginx rate limiting at ingress layer
+#                 # Expires: 2024-06-01 — pending upstream fix in base image

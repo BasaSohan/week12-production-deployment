@@ -1,0 +1,25 @@
+# Production overrides for payment-service
+# Usage: helm upgrade --install payment-service . --values values.yaml --values values-prod.yaml
+
+replicaCount: 2
+
+resources:
+  requests:
+    memory: "512Mi"
+    cpu: "250m"
+  limits:
+    memory: "1Gi"
+    cpu: "500m"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+env:
+  SPRING_PROFILES_ACTIVE: production
+  LOG_LEVEL: INFO

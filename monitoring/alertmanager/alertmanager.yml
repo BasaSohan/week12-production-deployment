@@ -1,0 +1,127 @@
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: "smtp.gmail.com:587"
+  smtp_from: "alerts@ecommerce.com"
+  smtp_auth_username: "alerts@ecommerce.com"
+  smtp_auth_password: "${SMTP_PASSWORD}"
+  slack_api_url: "${SLACK_WEBHOOK_URL}"
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+# Routing tree
+route:
+  group_by: [alertname, cluster, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  receiver: default-receiver
+
+  routes:
+    # Critical alerts → PagerDuty immediately
+    - match:
+        severity: critical
+      receiver: pagerduty-critical
+      group_wait: 10s
+      repeat_interval: 1h
+      routes:
+        # Payment-specific critical → dedicated channel
+        - match:
+            team: payments
+          receiver: payments-critical
+
+    # Warning alerts → Slack
+    - match:
+        severity: warning
+      receiver: slack-warning
+      repeat_interval: 4h
+
+    # DBA alerts
+    - match:
+        team: dba
+      receiver: dba-team
+
+    # Infra alerts
+    - match:
+        team: infra
+      receiver: infra-team
+
+receivers:
+  - name: default-receiver
+    slack_configs:
+      - channel: "#alerts-general"
+        title: "[{{ .Status | toUpper }}] {{ .GroupLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+          *Alert:* {{ .Annotations.summary }}
+          *Description:* {{ .Annotations.description }}
+          *Severity:* {{ .Labels.severity }}
+          *Runbook:* {{ .Annotations.runbook }}
+          {{ end }}
+        send_resolved: true
+
+  - name: pagerduty-critical
+    pagerduty_configs:
+      - service_key: "${PAGERDUTY_SERVICE_KEY}"
+        severity: critical
+        description: "{{ .GroupLabels.alertname }}: {{ .CommonAnnotations.summary }}"
+        details:
+          firing: "{{ .Alerts.Firing | len }}"
+          resolved: "{{ .Alerts.Resolved | len }}"
+    slack_configs:
+      - channel: "#alerts-critical"
+        title: ":fire: CRITICAL: {{ .GroupLabels.alertname }}"
+        text: |
+          {{ range .Alerts }}
+          *{{ .Annotations.summary }}*
+          {{ .Annotations.description }}
+          Runbook: {{ .Annotations.runbook }}
+          {{ end }}
+        send_resolved: true
+
+  - name: payments-critical
+    pagerduty_configs:
+      - service_key: "${PAGERDUTY_PAYMENTS_KEY}"
+        severity: critical
+    slack_configs:
+      - channel: "#alerts-payments"
+        title: ":credit_card: PAYMENT ALERT: {{ .GroupLabels.alertname }}"
+        send_resolved: true
+    email_configs:
+      - to: "payments-oncall@ecommerce.com"
+        send_resolved: true
+
+  - name: slack-warning
+    slack_configs:
+      - channel: "#alerts-warning"
+        title: ":warning: {{ .GroupLabels.alertname }}"
+        text: "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ end }}"
+        send_resolved: true
+
+  - name: dba-team
+    slack_configs:
+      - channel: "#alerts-database"
+        send_resolved: true
+    email_configs:
+      - to: "dba@ecommerce.com"
+        send_resolved: true
+
+  - name: infra-team
+    slack_configs:
+      - channel: "#alerts-infra"
+        send_resolved: true
+
+inhibit_rules:
+  # If a service is down, suppress its latency/error alerts
+  - source_match:
+      alertname: ServiceDown
+    target_match_re:
+      alertname: (HighErrorRate|HighLatency)
+    equal: [service]
+
+  # If a node is down, suppress pod alerts on that node
+  - source_match:
+      alertname: NodeDown
+    target_match_re:
+      alertname: (PodCrashLooping|PodNotReady)
+    equal: [node]

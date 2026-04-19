@@ -1,0 +1,43 @@
+# Cluster Autoscaler Helm values
+# Install: helm upgrade --install cluster-autoscaler autoscaler/cluster-autoscaler \
+#   --namespace kube-system --values cluster-autoscaler-values.yaml
+
+cloudProvider: aws
+awsRegion: us-east-1
+
+autoDiscovery:
+  clusterName: ecommerce-production
+
+rbac:
+  serviceAccount:
+    create: true
+    name: cluster-autoscaler
+    annotations:
+      # IRSA: IAM role provisioned by Terraform eks module
+      eks.amazonaws.com/role-arn: "${CLUSTER_AUTOSCALER_ROLE_ARN}"
+
+extraArgs:
+  logtostderr: true
+  stderrthreshold: info
+  v: 4
+  # Scale-down settings
+  scale-down-enabled: true
+  scale-down-delay-after-add: 10m
+  scale-down-unneeded-time: 10m
+  scale-down-utilization-threshold: 0.5
+  # Scale-up settings
+  skip-nodes-with-system-pods: false
+  skip-nodes-with-local-storage: false
+  balance-similar-node-groups: true
+  expander: least-waste
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 300Mi
+  limits:
+    cpu: 100m
+    memory: 300Mi
+
+podAnnotations:
+  cluster-autoscaler.kubernetes.io/safe-to-evict: "false"

@@ -1,0 +1,254 @@
+name: CD - Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (git SHA or semver)"
+        required: true
+        type: string
+      deployment_strategy:
+        description: "Deployment strategy"
+        required: true
+        default: canary
+        type: choice
+        options: [canary, blue-green, rolling]
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER: ecommerce-production
+  NAMESPACE: production
+  SERVICES: "frontend api-gateway product-service order-service payment-service user-service inventory-service notification-service"
+
+jobs:
+  pre-checks:
+    name: Pre-deployment Checks
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+      - name: Verify cluster health
+        run: |
+          kubectl get nodes
+          UNHEALTHY=$(kubectl get pods -n ${{ env.NAMESPACE }} --field-selector=status.phase!=Running,status.phase!=Succeeded 2>/dev/null | tail -n +2 | wc -l)
+          if [ "$UNHEALTHY" -gt 0 ]; then
+            echo "ERROR: $UNHEALTHY unhealthy pods in production namespace"
+            kubectl get pods -n ${{ env.NAMESPACE }} --field-selector=status.phase!=Running,status.phase!=Succeeded
+            exit 1
+          fi
+          echo "Cluster health: OK"
+      - name: Verify image tags exist
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            IMAGE="ghcr.io/${{ github.repository_owner }}/ecommerce/$SERVICE:${{ inputs.image_tag }}"
+            docker manifest inspect "$IMAGE" > /dev/null 2>&1 || { echo "ERROR: Image not found: $IMAGE"; exit 1; }
+            echo "Verified: $IMAGE"
+          done
+
+  deploy-canary:
+    name: Canary Deployment (10%)
+    runs-on: ubuntu-latest
+    needs: pre-checks
+    if: inputs.deployment_strategy == 'canary'
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+      - name: Deploy canary (10% traffic)
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm upgrade --install "$SERVICE-canary" ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} \
+              --set image.tag=${{ inputs.image_tag }} \
+              --set replicaCount=1 \
+              --set nameOverride="$SERVICE-canary" \
+              --set canary.enabled=true \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --wait --timeout 5m
+          done
+      - name: Monitor canary for 5 minutes
+        run: |
+          echo "Monitoring canary for 300s..."
+          for i in $(seq 1 10); do
+            sleep 30
+            echo "[$((i*30))s] Checking error rate..."
+            ERROR_COUNT=$(kubectl logs -n ${{ env.NAMESPACE }} -l app=api-gateway-canary --since=30s 2>/dev/null | grep -c '"status":5' || echo "0")
+            if [ "$ERROR_COUNT" -gt 10 ]; then
+              echo "ERROR: High error rate ($ERROR_COUNT errors). Rolling back."
+              for SERVICE in ${{ env.SERVICES }}; do helm uninstall "$SERVICE-canary" --namespace ${{ env.NAMESPACE }} || true; done
+              exit 1
+            fi
+            echo "[$((i*30))s] Error count: $ERROR_COUNT — OK"
+          done
+      - name: Promote to full rollout
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm upgrade --install $SERVICE ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} \
+              --set image.tag=${{ inputs.image_tag }} \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --wait --timeout 10m
+            helm uninstall "$SERVICE-canary" --namespace ${{ env.NAMESPACE }} || true
+          done
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm rollback $SERVICE --namespace ${{ env.NAMESPACE }} 2>/dev/null || true
+            helm uninstall "$SERVICE-canary" --namespace ${{ env.NAMESPACE }} 2>/dev/null || true
+          done
+
+  deploy-blue-green:
+    name: Blue-Green Deployment
+    runs-on: ubuntu-latest
+    needs: pre-checks
+    if: inputs.deployment_strategy == 'blue-green'
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+      - name: Determine active slot
+        id: slot
+        run: |
+          ACTIVE=$(kubectl get configmap deployment-slot -n ${{ env.NAMESPACE }} -o jsonpath='{.data.active}' 2>/dev/null || echo "blue")
+          INACTIVE=$([ "$ACTIVE" = "blue" ] && echo "green" || echo "blue")
+          echo "active=$ACTIVE" >> $GITHUB_OUTPUT
+          echo "inactive=$INACTIVE" >> $GITHUB_OUTPUT
+      - name: Deploy to inactive slot (${{ steps.slot.outputs.inactive }})
+        run: |
+          SLOT=${{ steps.slot.outputs.inactive }}
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm upgrade --install "$SERVICE-$SLOT" ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} \
+              --set image.tag=${{ inputs.image_tag }} \
+              --set slot=$SLOT \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --wait --timeout 10m
+          done
+      - name: Smoke tests on inactive slot
+        run: |
+          sleep 30
+          curl -sf "https://${{ steps.slot.outputs.inactive }}.api.ecommerce.com/actuator/health"
+      - name: Switch traffic to ${{ steps.slot.outputs.inactive }}
+        run: |
+          kubectl patch configmap deployment-slot -n ${{ env.NAMESPACE }} \
+            --patch "{\"data\":{\"active\":\"${{ steps.slot.outputs.inactive }}\"}}" 2>/dev/null || \
+          kubectl create configmap deployment-slot -n ${{ env.NAMESPACE }} \
+            --from-literal=active=${{ steps.slot.outputs.inactive }}
+          kubectl patch ingress ecommerce-ingress -n ${{ env.NAMESPACE }} \
+            --patch "{\"metadata\":{\"annotations\":{\"nginx.ingress.kubernetes.io/backend-slot\":\"${{ steps.slot.outputs.inactive }}\"}}}";
+      - name: Cleanup old slot
+        run: |
+          sleep 60
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm uninstall "$SERVICE-${{ steps.slot.outputs.active }}" --namespace ${{ env.NAMESPACE }} || true
+          done
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          kubectl patch configmap deployment-slot -n ${{ env.NAMESPACE }} \
+            --patch "{\"data\":{\"active\":\"${{ steps.slot.outputs.active }}\"}}" 2>/dev/null || true
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm uninstall "$SERVICE-${{ steps.slot.outputs.inactive }}" --namespace ${{ env.NAMESPACE }} 2>/dev/null || true
+          done
+
+  deploy-rolling:
+    name: Rolling Deployment
+    runs-on: ubuntu-latest
+    needs: pre-checks
+    if: inputs.deployment_strategy == 'rolling'
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+      - name: Rolling update all services
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            echo "=== Deploying $SERVICE ==="
+            helm upgrade --install $SERVICE ./infrastructure/kubernetes/helm/$SERVICE \
+              --namespace ${{ env.NAMESPACE }} \
+              --set image.tag=${{ inputs.image_tag }} \
+              --values ./infrastructure/kubernetes/helm/$SERVICE/values.yaml \
+              --wait --timeout 10m \
+              --atomic
+            echo "=== $SERVICE deployed successfully ==="
+          done
+      - name: Verify all pods healthy
+        run: |
+          kubectl wait --for=condition=ready pod \
+            -l "app.kubernetes.io/managed-by=Helm" \
+            -n ${{ env.NAMESPACE }} \
+            --timeout=300s
+          kubectl get pods -n ${{ env.NAMESPACE }}
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          for SERVICE in ${{ env.SERVICES }}; do
+            helm rollback $SERVICE --namespace ${{ env.NAMESPACE }} 2>/dev/null || true
+          done
+
+  smoke-tests:
+    name: Production Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [deploy-canary, deploy-blue-green, deploy-rolling]
+    if: always() && (needs.deploy-canary.result == 'success' || needs.deploy-blue-green.result == 'success' || needs.deploy-rolling.result == 'success')
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run smoke test suite
+        run: |
+          BASE_URL="https://api.ecommerce.com"
+          PASS=0; FAIL=0
+          check() {
+            local url=$1 expected=${2:-200}
+            local status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$url")
+            if [ "$status" -eq "$expected" ]; then echo "PASS [$status] $url"; PASS=$((PASS+1))
+            else echo "FAIL [$status] $url (expected $expected)"; FAIL=$((FAIL+1)); fi
+          }
+          check "$BASE_URL/actuator/health"
+          check "$BASE_URL/api/v1/products"
+          check "$BASE_URL/api/v1/categories"
+          check "https://app.ecommerce.com"
+          check "https://app.ecommerce.com/login"
+          check "$BASE_URL/api/v1/nonexistent" 404
+          echo "Results: $PASS passed, $FAIL failed"
+          [ $FAIL -eq 0 ]
+      - name: Notify success
+        if: success()
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_CHANNEL_ID }}
+          payload: |
+            {"text":":rocket: Production deployment successful","attachments":[{"color":"good","fields":[{"title":"Tag","value":"${{ inputs.image_tag }}","short":true},{"title":"Strategy","value":"${{ inputs.deployment_strategy }}","short":true},{"title":"Actor","value":"${{ github.actor }}","short":true}]}]}
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      - name: Notify failure
+        if: failure()
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_CHANNEL_ID }}
+          payload: |
+            {"text":":fire: Production deployment FAILED — rollback initiated","attachments":[{"color":"danger","fields":[{"title":"Tag","value":"${{ inputs.image_tag }}","short":true}]}]}
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}

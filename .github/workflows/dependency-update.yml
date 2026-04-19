@@ -1,0 +1,45 @@
+name: Dependency Update Check
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"   # Every Monday 08:00 UTC
+  workflow_dispatch:
+
+jobs:
+  check-outdated-images:
+    name: Check Helm Chart Image Updates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          sudo apt-get install -y jq
+
+      - name: Check for latest Spring Boot base image
+        run: |
+          CURRENT=$(grep "FROM eclipse-temurin" Dockerfile.backend | head -1 | awk '{print $2}')
+          echo "Current backend base: $CURRENT"
+          LATEST=$(docker buildx imagetools inspect eclipse-temurin:17-jre-alpine --format '{{json .Manifest.Digest}}' 2>/dev/null || echo "check manually")
+          echo "Latest digest: $LATEST"
+
+      - name: Check Helm chart dependencies
+        run: |
+          for chart in infrastructure/kubernetes/helm/*/; do
+            if [ -f "$chart/Chart.yaml" ]; then
+              echo "=== $chart ==="
+              cat "$chart/Chart.yaml"
+            fi
+          done
+
+      - name: Report outdated Terraform providers
+        run: |
+          cd infrastructure/terraform
+          cat .terraform.lock.hcl 2>/dev/null || echo "Run terraform init to generate lock file"
+
+      - name: Create summary
+        run: |
+          echo "## Dependency check complete" >> $GITHUB_STEP_SUMMARY
+          echo "Review the job logs for any outdated dependencies." >> $GITHUB_STEP_SUMMARY
+          echo "Update base images and Helm chart versions before next deployment." >> $GITHUB_STEP_SUMMARY

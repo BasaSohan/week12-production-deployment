@@ -1,0 +1,58 @@
+# Multi-stage Dockerfile for Spring Boot microservices
+# Usage: docker build --build-arg SERVICE=product-service -t ecommerce/product-service .
+
+# ── Stage 1: dependency cache ─────────────────────────────────────────────────
+FROM eclipse-temurin:17-jdk-alpine AS deps
+WORKDIR /build
+
+COPY pom.xml .
+COPY .mvn .mvn
+COPY mvnw .
+RUN chmod +x mvnw && ./mvnw dependency:go-offline -B --no-transfer-progress
+
+# ── Stage 2: build ────────────────────────────────────────────────────────────
+FROM deps AS builder
+ARG SERVICE=api-gateway
+
+COPY src ./src
+RUN ./mvnw package -pl $SERVICE -am \
+      -DskipTests \
+      -B \
+      --no-transfer-progress \
+      -Dspring.profiles.active=production
+
+# Extract layers for efficient Docker caching
+RUN java -Djarmode=layertools \
+      -jar $SERVICE/target/*.jar extract \
+      --destination /build/extracted
+
+# ── Stage 3: runtime ──────────────────────────────────────────────────────────
+FROM eclipse-temurin:17-jre-alpine AS runtime
+
+# Security: create non-root user
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+WORKDIR /app
+
+# Copy Spring Boot layers in cache-friendly order
+COPY --from=builder --chown=appuser:appgroup /build/extracted/dependencies/          ./
+COPY --from=builder --chown=appuser:appgroup /build/extracted/spring-boot-loader/    ./
+COPY --from=builder --chown=appuser:appgroup /build/extracted/snapshot-dependencies/ ./
+COPY --from=builder --chown=appuser:appgroup /build/extracted/application/           ./
+
+USER appuser
+
+# JVM tuning for containers
+ENV JAVA_OPTS="\
+  -XX:MaxRAMPercentage=75.0 \
+  -XX:+UseG1GC \
+  -XX:+UseContainerSupport \
+  -XX:+ExitOnOutOfMemoryError \
+  -Djava.security.egd=file:/dev/./urandom \
+  -Dspring.backgroundpreinitializer.ignore=true"
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD wget -qO- http://localhost:8080/actuator/health/liveness || exit 1
+
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS org.springframework.boot.loader.JarLauncher"]

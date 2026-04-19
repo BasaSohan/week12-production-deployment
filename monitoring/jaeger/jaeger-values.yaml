@@ -1,0 +1,53 @@
+# Jaeger distributed tracing Helm values
+# Install: helm upgrade --install jaeger jaegertracing/jaeger \
+#   --namespace monitoring --values jaeger-values.yaml
+
+provisionDataStore:
+  cassandra: false
+  elasticsearch: false
+
+storage:
+  type: elasticsearch
+
+elasticsearch:
+  host: elasticsearch-master
+  port: 9200
+
+collector:
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+query:
+  replicaCount: 2
+  ingress:
+    enabled: true
+    ingressClassName: nginx
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/auth-type: basic
+      nginx.ingress.kubernetes.io/auth-secret: jaeger-basic-auth
+    hosts:
+      - host: tracing.ecommerce.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls:
+      - secretName: jaeger-tls
+        hosts: [tracing.ecommerce.com]
+
+agent:
+  daemonset:
+    useHostPort: true
+
+# OpenTelemetry collector sidecar config for Spring Boot services
+# Add to deployment annotations:
+#   instrumentation.opentelemetry.io/inject-java: "true"
+# And set environment variables:
+#   OTEL_EXPORTER_JAEGER_ENDPOINT: http://jaeger-collector:14268/api/traces
+#   OTEL_SERVICE_NAME: <service-name>

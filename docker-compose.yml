@@ -1,0 +1,179 @@
+version: "3.9"
+
+# Local development environment — mirrors production services
+# Usage: docker compose up -d
+# Access: http://localhost:3000 (frontend), http://localhost:8080 (api)
+
+x-common-env: &common-env
+  SPRING_PROFILES_ACTIVE: dev
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ecommerce_dev
+  SPRING_DATASOURCE_USERNAME: ecommerce_admin
+  SPRING_DATASOURCE_PASSWORD: dev_password
+  SPRING_REDIS_HOST: redis
+  SPRING_REDIS_PORT: 6379
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,prometheus,info,metrics
+
+x-healthcheck: &spring-healthcheck
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+
+services:
+  # ── Infrastructure ──────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: ecommerce_dev
+      POSTGRES_USER: ecommerce_admin
+      POSTGRES_PASSWORD: dev_password
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./databases/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecommerce_admin -d ecommerce_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports: ["6379:6379"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ── Backend services ────────────────────────────────────────────────────────
+  api-gateway:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: api-gateway }
+    ports: ["8080:8080"]
+    environment:
+      <<: *common-env
+      PRODUCT_SERVICE_URL: http://product-service:8080
+      ORDER_SERVICE_URL: http://order-service:8080
+      PAYMENT_SERVICE_URL: http://payment-service:8080
+      USER_SERVICE_URL: http://user-service:8080
+      INVENTORY_SERVICE_URL: http://inventory-service:8080
+      NOTIFICATION_SERVICE_URL: http://notification-service:8080
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  product-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: product-service }
+    environment: { <<: *common-env }
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  order-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: order-service }
+    environment: { <<: *common-env }
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  payment-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: payment-service }
+    environment:
+      <<: *common-env
+      STRIPE_API_KEY: ${STRIPE_TEST_KEY:-sk_test_placeholder}
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  user-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: user-service }
+    environment:
+      <<: *common-env
+      JWT_SECRET: dev-jwt-secret-minimum-32-characters-long
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  inventory-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: inventory-service }
+    environment: { <<: *common-env }
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  notification-service:
+    build:
+      context: ./backend
+      dockerfile: ../Dockerfile.backend
+      args: { SERVICE: notification-service }
+    environment:
+      <<: *common-env
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-placeholder}
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *spring-healthcheck
+
+  # ── Frontend ────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../Dockerfile.frontend
+      args: { REACT_APP_API_URL: http://localhost:8080 }
+    ports: ["3000:3000"]
+    depends_on:
+      - api-gateway
+
+  # ── Local monitoring ────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/prometheus/alerts:/etc/prometheus/alerts
+      - ./monitoring/prometheus/rules:/etc/prometheus/rules
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+
+  grafana:
+    image: grafana/grafana:10.2.0
+    ports: ["3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+      - ./monitoring/grafana/providers:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  postgres_data:
+  redis_data:
+  grafana_data:
